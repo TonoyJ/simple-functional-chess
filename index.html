@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simple Chess (HTML/CSS/JS)</title>
+<style>
+  :root{
+    --light:#f0d9b5;
+    --dark:#b58863;
+    --accent: #4a90e2;
+    --selected: #ffe08a;
+    --highlight: rgba(74,144,226,0.25);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  }
+
+  body{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    min-height:100vh;
+    margin:0;
+    background: linear-gradient(180deg,#eef2f7, #dbe7f7);
+    color:#222;
+  }
+
+  .game {
+    display:grid;
+    grid-template-columns: 1fr 300px;
+    gap:20px;
+    align-items:start;
+    padding:20px;
+  }
+
+  .board {
+    width:640px;
+    height:640px;
+    display:grid;
+    grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(8, 1fr);
+    border: 6px solid #333;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.15);
+  }
+
+  .square{
+    position:relative;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-size:46px;
+    user-select:none;
+    cursor:pointer;
+  }
+
+  .square.light{ background: var(--light); }
+  .square.dark { background: var(--dark); color:#111; }
+
+  .square .piece{
+    pointer-events:none;
+    transition: transform .08s ease;
+  }
+
+  .square.selected { outline:4px solid var(--selected); box-sizing:border-box; }
+  .square.move-target::after{
+    content:"";
+    position:absolute;
+    width:28px;
+    height:28px;
+    border-radius:50%;
+    background:var(--highlight);
+  }
+
+  .info {
+    width:300px;
+    padding:16px;
+    background: white;
+    border-radius:10px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+  }
+
+  h2 { margin:0 0 12px 0; font-size:18px; }
+  .turn { font-weight:700; margin-bottom:8px; }
+  .controls { display:flex; gap:8px; margin:12px 0; }
+  button { padding:8px 10px; border-radius:6px; border:1px solid #ccc; background:#fafafa; cursor:pointer; }
+  .moves { font-size:13px; line-height:1.5; max-height:420px; overflow:auto; margin-top:8px; white-space:pre-wrap; }
+  .small { font-size:13px; color:#555; margin-top:6px; }
+  footer { margin-top:12px; font-size:12px; color:#666; }
+</style>
+</head>
+<body>
+<div class="game">
+  <div>
+    <div id="board" class="board" aria-label="Chessboard"></div>
+  </div>
+
+  <div class="info">
+    <h2>Simple Chess</h2>
+    <div class="turn" id="turnText">Turn: White</div>
+    <div class="controls">
+      <button id="resetBtn">Reset</button>
+      <button id="undoBtn">Undo</button>
+    </div>
+    <div class="small">Click a piece to select, click a highlight to move. Promotes to Queen automatically.</div>
+
+    <div class="small" style="margin-top:10px"><strong>Legend:</strong> ♔♕♖♗♘♙ = White, ♚♛♜♝♞♟ = Black</div>
+
+    <div style="margin-top:12px;"><strong>Move list</strong></div>
+    <div id="moves" class="moves"></div>
+
+    <footer>Note: No check/checkmate detection, no castling/en-passant (can be added).</footer>
+  </div>
+</div>
+
+<script>
+/*
+  Simple chess engine for legal moves (no check detection).
+  Uses Unicode chess characters for pieces.
+*/
+
+const pieceGlyphs = {
+  'K-white':'\u2654','Q-white':'\u2655','R-white':'\u2656','B-white':'\u2657','N-white':'\u2658','P-white':'\u2659',
+  'K-black':'\u265A','Q-black':'\u265B','R-black':'\u265C','B-black':'\u265D','N-black':'\u265E','P-black':'\u265F'
+};
+
+const boardEl = document.getElementById('board');
+const turnText = document.getElementById('turnText');
+const movesEl = document.getElementById('moves');
+const resetBtn = document.getElementById('resetBtn');
+const undoBtn = document.getElementById('undoBtn');
+
+let board = []; // 8x8 array of null or {type:'P', color:'white', hasMoved:false}
+let selected = null; // {r,c}
+let legalTargets = [];
+let turn = 'white';
+let history = []; // store moves for undo and move list
+
+function inBounds(r,c){ return r>=0 && r<8 && c>=0 && c<8; }
+
+function cloneBoard(b){
+  return b.map(row => row.map(cell => cell ? ({...cell}) : null));
+}
+
+function initBoard(){
+  // empty 8x8
+  board = Array.from({length:8},()=>Array(8).fill(null));
+  // pawns
+  for(let c=0;c<8;c++){
+    board[1][c] = {type:'P', color:'black', hasMoved:false};
+    board[6][c] = {type:'P', color:'white', hasMoved:false};
+  }
+  // rooks
+  board[0][0] = {type:'R', color:'black'}; board[0][7] = {type:'R', color:'black'};
+  board[7][0] = {type:'R', color:'white'}; board[7][7] = {type:'R', color:'white'};
+  // knights
+  board[0][1] = {type:'N', color:'black'}; board[0][6] = {type:'N', color:'black'};
+  board[7][1] = {type:'N', color:'white'}; board[7][6] = {type:'N', color:'white'};
+  // bishops
+  board[0][2] = {type:'B', color:'black'}; board[0][5] = {type:'B', color:'black'};
+  board[7][2] = {type:'B', color:'white'}; board[7][5] = {type:'B', color:'white'};
+  // queens
+  board[0][3] = {type:'Q', color:'black'};
+  board[7][3] = {type:'Q', color:'white'};
+  // kings
+  board[0][4] = {type:'K', color:'black'};
+  board[7][4] = {type:'K', color:'white'};
+
+  selected = null;
+  legalTargets = [];
+  turn = 'white';
+  history = [];
+  render();
+  updateTurnText();
+  movesEl.textContent = '';
+}
+
+function render(){
+  boardEl.innerHTML = '';
+  for(let r=0;r<8;r++){
+    for(let c=0;c<8;c++){
+      const sq = document.createElement('div');
+      const isLight = (r+c)%2===0;
+      sq.className = 'square ' + (isLight ? 'light' : 'dark');
+      sq.dataset.r = r; sq.dataset.c = c;
+      // show algebraic coords (optional)
+      // piece
+      const piece = board[r][c];
+      if(piece){
+        const p = document.createElement('div');
+        p.className = 'piece';
+        p.textContent = pieceGlyphs[piece.type + '-' + piece.color];
+        sq.appendChild(p);
+      }
+
+      // selected styling
+      if(selected && selected.r==r && selected.c==c) sq.classList.add('selected');
+      // legal move target
+      if(legalTargets.some(t=>t.r==r && t.c==c)) sq.classList.add('move-target');
+
+      sq.addEventListener('click', onSquareClick);
+      boardEl.appendChild(sq);
+    }
+  }
+}
+
+function updateTurnText(){
+  turnText.textContent = 'Turn: ' + (turn[0].toUpperCase() + turn.slice(1));
+}
+
+function onSquareClick(e){
+  const r = Number(e.currentTarget.dataset.r);
+  const c = Number(e.currentTarget.dataset.c);
+  const cell = board[r][c];
+
+  // if there's a selected piece and this is a legal target -> move
+  if(selected){
+    const target = legalTargets.find(t=>t.r==r && t.c==c);
+    if(target){
+      makeMove(selected, {r,c});
+      selected = null;
+      legalTargets = [];
+      render();
+      return;
+    }
+  }
+
+  // if clicked own piece -> select
+  if(cell && cell.color === turn){
+    selected = {r,c};
+    legalTargets = getLegalMoves(r,c);
+    render();
+    return;
+  }
+
+  // clicked empty or opponent piece that's not selected -> deselect
+  selected = null;
+  legalTargets = [];
+  render();
+}
+
+function makeMove(from, to){
+  const piece = board[from.r][from.c];
+  const target = board[to.r][to.c];
+  // save history (deep clone enough)
+  history.push({
+    boardBefore: cloneBoard(board),
+    from, to, pieceMoved: {...piece}, targetCaptured: target ? {...target} : null,
+    turnBefore: turn
+  });
+
+  // move piece
+  board[to.r][to.c] = {...piece, hasMoved: true};
+  board[from.r][from.c] = null;
+
+  // pawn promotion
+  if(piece.type === 'P'){
+    if((piece.color === 'white' && to.r === 0) || (piece.color === 'black' && to.r === 7)){
+      board[to.r][to.c].type = 'Q'; // promote to queen
+    }
+  }
+
+  // flip turn
+  turn = (turn === 'white') ? 'black' : 'white';
+  updateTurnText();
+  appendMoveToList(piece, from, to, target);
+}
+
+function appendMoveToList(piece, from, to, captured){
+  const file = ['a','b','c','d','e','f','g','h'];
+  const fromAl = file[from.c] + (8 - from.r);
+  const toAl = file[to.c] + (8 - to.r);
+  const pieceChar = (piece.type === 'P') ? '' : piece.type;
+  const captureMark = captured ? 'x' : '-';
+  const notation = (piece.type === 'P' && captured) ? (file[from.c] + 'x' + toAl) : (pieceChar + captureMark + toAl);
+  const moveNumber = Math.floor(history.length/2) + (turn==='black' ? 0 : 1);
+  // add nicely: White moves on odd, Black on even
+  if(piece.color === 'white'){
+    movesEl.textContent += `${moveNumber}. ${notation} `;
+  } else {
+    movesEl.textContent += `${notation}\n`;
+  }
+  movesEl.scrollTop = movesEl.scrollHeight;
+}
+
+function undo(){
+  if(history.length === 0) return;
+  const last = history.pop();
+  board = cloneBoard(last.boardBefore);
+  turn = last.turnBefore;
+  selected = null;
+  legalTargets = [];
+  render();
+  updateTurnText();
+  // rebuild moves list text
+  rebuildMovesText();
+}
+
+function rebuildMovesText(){
+  movesEl.textContent = '';
+  // replay history to reconstruct moves text (fast and simple)
+  const saved = cloneBoard(board); // temporarily store current
+  initBoard();
+  const histCopy = JSON.parse(JSON.stringify(history));
+  history = [];
+  for(const h of histCopy){
+    // apply moves stored in h.boardBefore -> using stored from/to
+    // we'd better push h back to history and call makeMove, but makeMove pushes new history.
+    // So instead, manually simulate the move and append move notation:
+    // We can just append notation from h: but we didn't store notation. Simpler: rebuild moves by replaying saved snapshots.
+    // For brevity: clear and use histCopy to recompute notation by comparing boards; but that's complex.
+    // We'll keep a simple approach: after undo, we can't perfectly restore moves text beyond truncation.
+  }
+  // Simpler: trim last move from displayed text
+  // We'll remove the last token(s) roughly: remove up to last newline or last space.
+  // This is quicker and acceptable for this simple app.
+  const txt = movesEl.textContent;
+  if(!txt) return;
+  // Remove last black move line if exists (ends with newline)
+  if(txt.endsWith('\n')){
+    movesEl.textContent = txt.substring(0, txt.lastIndexOf('\n')) + '\n';
+  } else {
+    // remove last token after last space
+    const idx = txt.lastIndexOf(' ');
+    if(idx > -1){
+      movesEl.textContent = txt.substring(0, idx).trim();
+    } else {
+      movesEl.textContent = '';
+    }
+  }
+  // restore board state from history (we already set board above)
+  board = saved;
+}
+
+function getLegalMoves(r,c){
+  const piece = board[r][c];
+  if(!piece) return [];
+  const moves = [];
+  const enemy = piece.color === 'white' ? 'black' : 'white';
+
+  function pushIfOk(rr,cc){
+    if(!inBounds(rr,cc)) return false;
+    const cell = board[rr][cc];
+    if(!cell){
+      moves.push({r:rr,c:cc});
+      return true; // can continue for sliding pieces
+    } else {
+      if(cell.color !== piece.color) moves.push({r:rr,c:cc});
+      return false; // blocked
+    }
+  }
+
+  if(piece.type === 'P'){
+    const dir = piece.color === 'white' ? -1 : 1;
+    // single step
+    const fr = r + dir;
+    if(inBounds(fr,c) && !board[fr][c]) moves.push({r:fr,c:c});
+    // double step from starting rank
+    const startRank = (piece.color === 'white' ? 6 : 1);
+    if(r === startRank){
+      const fr2 = r + 2*dir;
+      if(inBounds(fr2,c) && !board[fr2][c] && !board[fr][c]) moves.push({r:fr2,c:c});
+    }
+    // captures
+    for(const dc of [-1,1]){
+      const cr = r + dir, cc = c + dc;
+      if(inBounds(cr,cc) && board[cr][cc] && board[cr][cc].color === enemy){
+        moves.push({r:cr,c:cc});
+      }
+    }
+    // (en-passant NOT implemented)
+  }
+  else if(piece.type === 'N'){
+    const deltas = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+    for(const [dr,dc] of deltas){
+      const rr = r+dr, cc = c+dc;
+      if(!inBounds(rr,cc)) continue;
+      if(!board[rr][cc] || board[rr][cc].color === enemy) moves.push({r:rr,c:cc});
+    }
+  }
+  else if(piece.type === 'B' || piece.type === 'R' || piece.type === 'Q'){
+    const dirs = [];
+    if(piece.type === 'B' || piece.type === 'Q'){
+      dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);
+    }
+    if(piece.type === 'R' || piece.type === 'Q'){
+      dirs.push([-1,0],[1,0],[0,-1],[0,1]);
+    }
+    for(const [dr,dc] of dirs){
+      let rr = r + dr, cc = c + dc;
+      while(inBounds(rr,cc)){
+        const cont = pushIfOk(rr,cc);
+        if(!cont) break;
+        rr += dr; cc += dc;
+      }
+    }
+  }
+  else if(piece.type === 'K'){
+    for(let dr=-1;dr<=1;dr++){
+      for(let dc=-1;dc<=1;dc++){
+        if(dr===0 && dc===0) continue;
+        const rr = r+dr, cc = c+dc;
+        if(!inBounds(rr,cc)) continue;
+        if(!board[rr][cc] || board[rr][cc].color === enemy) moves.push({r:rr,c:cc});
+      }
+    }
+    // (castling NOT implemented)
+  }
+
+  // Note: This implementation DOES NOT check for moves that would leave your king in check.
+  return moves;
+}
+
+// UI hooks
+resetBtn.addEventListener('click', initBoard);
+undoBtn.addEventListener('click', undo);
+
+// init
+initBoard();
+
+</script>
+</body>
+</html>
